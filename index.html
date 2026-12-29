@@ -159,6 +159,22 @@ a{color:var(--green-2);text-decoration:none}
 .speeds button.on{background:var(--green-2);color:#fff;border-color:var(--green-2)}
 .lnote{flex-basis:100%;background:var(--gold-soft);border-right:3px solid var(--gold);border-radius:10px;
   padding:9px 11px;font-size:13.5px;line-height:1.7;margin-top:8px}
+
+/* progress bar + word highlight */
+.pbar{margin:-6px 0 20px}
+.ptrack{position:relative;height:8px;border-radius:99px;background:color-mix(in srgb,var(--gold-soft) 70%,transparent);
+  cursor:pointer;touch-action:manipulation}
+.pfill{position:absolute;top:0;right:0;height:100%;width:0;border-radius:99px;
+  background:linear-gradient(90deg,var(--green-2),var(--gold));transition:width .2s linear}
+.pknob{position:absolute;top:50%;right:0;width:14px;height:14px;margin-right:-7px;margin-top:-7px;border-radius:50%;
+  background:var(--green-2);box-shadow:0 0 0 3px color-mix(in srgb,var(--green-2) 22%,transparent);transition:right .2s linear}
+.ptime{display:flex;align-items:center;gap:6px;margin-top:7px;font-size:12.5px;color:var(--muted);
+  font-family:"Noto Kufi Arabic",system-ui;direction:ltr;justify-content:flex-start}
+.ptime .psep{opacity:.5}
+.ptime .pleft{margin-inline-start:auto;direction:rtl}
+.w{border-radius:5px;transition:background-color .12s linear}
+.w.cur{background:var(--gold-soft);box-shadow:0 0 0 2px var(--gold-soft);color:var(--ink)}
+html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 0 2px rgba(224,189,109,.26);color:#fff}
 </style>
 </head>
 <body>
@@ -215,12 +231,16 @@ a{color:var(--green-2);text-decoration:none}
   }
 
 
-  // ---------- listen (audio file or device voice) ----------
+  // ---------- listen: recording or device voice, with progress bar + word highlight ----------
   const AUDIO_DIR='audio/';
-  const A={el:null,kind:null,rate:1,chunks:[],idx:0,paused:false,probe:{},fallback:false};
-  const canTTS=('speechSynthesis' in window)&&('SpeechSynthesisUtterance' in window);
-  function arVoice(){try{const vs=window.speechSynthesis.getVoices()||[];return vs.filter(v=>/^ar/i.test(v.lang))[0]||null}catch(e){return null}}
   const AUDIO_EXT=['mp3','m4a'];
+  const A={el:null,kind:null,rate:1,chunks:[],idx:0,paused:false,probe:{},fallback:false,
+           playedMs:0,playT0:0,chunkT0:0,cps:13,charPos:0,lastBoundary:0,tick:null,dur:0};
+  const PB={words:[],starts:[],spans:[],chars:0,cur:-1};
+  const canTTS=('speechSynthesis' in window)&&('SpeechSynthesisUtterance' in window);
+  const p2=n=>String(n).padStart(2,'0').replace(/\d/g,d=>AR[+d]);
+  const mmss=s=>{s=Math.max(0,Math.round(s||0));return toAr(Math.floor(s/60))+':'+p2(s%60)};
+  function arVoice(){try{const vs=window.speechSynthesis.getVoices()||[];return vs.filter(v=>/^ar/i.test(v.lang))[0]||null}catch(e){return null}}
   function probeAudio(id){
     if(A.probe[id]!==undefined)return Promise.resolve(A.probe[id]);
     const tryExt=k=>{
@@ -230,35 +250,193 @@ a{color:var(--green-2);text-decoration:none}
     };
     return tryExt(0).then(u=>{A.probe[id]=u;return u});
   }
-  function chapterChunks(c){
-    const parts=[];
-    c.body.forEach(b=>{
-      if(typeof b==='string')parts.push(b);
-      else if(b.h)parts.push(b.h);
-      else if(b.v){const t=V[b.v];if(t){const [su,ay]=b.v.split(':');parts.push(t+' . سورة '+(SURA[su]||'')+' الآية '+toAr(ay));}}
-      else if(b.note)parts.push('وقفة. '+b.note);
-    });
-    const out=[];let buf='';
-    parts.forEach(p=>{
-      const bits=p.match(/[^.؟!]+[.؟!]?/g)||[p];
-      bits.forEach(b=>{
-        b=b.trim();if(!b)return;
-        if(buf&&buf.length+b.length>170){out.push(buf);buf=b}
-        else buf=buf?buf+' '+b:b;
+  function prepareHighlight(){
+    PB.words=[];PB.starts=[];PB.spans=[];PB.chars=0;PB.cur=-1;
+    const blocks=document.querySelectorAll('#reader p, #reader h3, #reader .note-body');
+    let text='';
+    blocks.forEach(b=>{
+      const raw=(b.textContent||'').trim();if(!raw)return;
+      const ws=raw.split(/\s+/);
+      b.textContent='';
+      ws.forEach((w,k)=>{
+        const sp=document.createElement('span');sp.className='w';sp.textContent=w;
+        b.appendChild(sp);
+        if(k<ws.length-1)b.appendChild(document.createTextNode(' '));
+        PB.words.push(w);PB.starts.push(text.length);PB.spans.push(sp);
+        text+=w+' ';
       });
     });
-    if(buf)out.push(buf);
+    PB.chars=text.length;
+  }
+  function buildChunks(){
+    const out=[];let from=0,buf='';
+    for(let i=0;i<PB.words.length;i++){
+      const w=PB.words[i];
+      if(buf&&buf.length+w.length+1>150){out.push({from,to:i-1,text:buf,startChar:PB.starts[from]});from=i;buf=''}
+      buf+=(buf?' ':'')+w;
+    }
+    if(buf&&PB.words.length)out.push({from,to:PB.words.length-1,text:buf,startChar:PB.starts[from]});
     return out;
   }
+  function wordAt(pos){
+    let lo=0,hi=PB.starts.length-1,r=0;
+    while(lo<=hi){const m=(lo+hi)>>1;if(PB.starts[m]<=pos){r=m;lo=m+1}else hi=m-1}
+    return r;
+  }
+  function markWord(i){
+    if(i<0||i>=PB.spans.length||i===PB.cur)return;
+    if(PB.cur>=0&&PB.spans[PB.cur])PB.spans[PB.cur].classList.remove('cur');
+    PB.cur=i;const s=PB.spans[i];if(!s)return;
+    s.classList.add('cur');
+    const r=s.getBoundingClientRect();
+    if(r.top<96||r.bottom>window.innerHeight-150){try{s.scrollIntoView({block:'center',behavior:'smooth'})}catch(e){try{s.scrollIntoView()}catch(_){}}}
+  }
+  function clearMark(){if(PB.cur>=0&&PB.spans[PB.cur])PB.spans[PB.cur].classList.remove('cur');PB.cur=-1}
+  function paint(frac,el,tot){
+    const f=Math.max(0,Math.min(1,frac||0));
+    const fill=document.getElementById('pfill'),knob=document.getElementById('pknob');
+    if(fill)fill.style.width=(f*100).toFixed(2)+'%';
+    if(knob)knob.style.right=(f*100).toFixed(2)+'%';
+    const n=document.getElementById('tNow'),t=document.getElementById('tTot'),l=document.getElementById('tLeft');
+    if(n)n.textContent=mmss(el);
+    if(t)t.textContent=tot?mmss(tot):'—';
+    if(l)l.textContent=tot?('باقي '+mmss(Math.max(0,tot-el))):'';
+  }
+  function ttsTotal(){return PB.chars/Math.max(6,A.cps*A.rate)}
+  function ttsElapsed(){return (A.playedMs+(A.kind==='tts'&&!A.paused?Date.now()-A.playT0:0))/1000}
+  function stopTick(){if(A.tick){clearInterval(A.tick);A.tick=null}}
+  function startTick(){
+    stopTick();
+    A.tick=setInterval(()=>{
+      if(A.kind==='audio'){audioPaint();return}
+      if(A.kind!=='tts')return;
+      const ch=A.chunks[A.idx];
+      if(ch&&Date.now()-A.lastBoundary>900){
+        const elInChunk=ttsElapsed()-A.chunkT0;
+        const exp=ch.text.length/Math.max(6,A.cps*A.rate);
+        const frac=Math.min(1,elInChunk/Math.max(0.6,exp));
+        A.charPos=Math.min(Math.max(0,PB.chars-1),ch.startChar+Math.floor(frac*ch.text.length));
+      }
+      const el=ttsElapsed(),tot=ttsTotal();
+      paint(PB.chars?A.charPos/PB.chars:0,el,tot);
+      markWord(wordAt(A.charPos));
+    },200);
+  }
+  function finish(){
+    stopTick();A.kind=null;A.paused=false;clearMark();
+    paint(1,ttsTotal(),ttsTotal());
+    refreshListen();
+    const l=document.getElementById('tLeft');if(l)l.textContent='خلص الفصل';
+  }
+  function ttsNext(){
+    if(A.idx>=A.chunks.length){finish();return}
+    const ch=A.chunks[A.idx];
+    const u=new SpeechSynthesisUtterance(ch.text);
+    u.lang='ar-SA';u.rate=A.rate;
+    const v=arVoice();if(v)u.voice=v;
+    A.charPos=ch.startChar;A.chunkT0=ttsElapsed();A.lastBoundary=Date.now();
+    u.onboundary=e=>{
+      if(typeof e.charIndex==='number'&&e.charIndex>=0){
+        A.charPos=Math.min(Math.max(0,PB.chars-1),ch.startChar+e.charIndex);
+        A.lastBoundary=Date.now();
+        markWord(wordAt(A.charPos));
+      }
+    };
+    u.onend=()=>{
+      if(A.kind!=='tts')return;
+      const spent=ttsElapsed()-A.chunkT0;
+      if(spent>0.5&&ch.text.length>10){const m=ch.text.length/spent;A.cps=Math.min(30,Math.max(6,0.55*A.cps+0.45*m))}
+      A.idx++;ttsNext();
+    };
+    u.onerror=()=>{finish()};
+    window.speechSynthesis.speak(u);
+  }
+  function playTTS(c){
+    const start=()=>{
+      if(!arVoice()){
+        A.fallback=true;
+        showFallback('جهازك مش فيه صوت عربي مثبّت، فالتشغيل الصوتي مش هيشتغل. نزّل صوت عربي من إعدادات الجهاز (اللغة والإدخال ← تحويل النص لكلام)، أو اسمع التسجيل لما يبقى جاهز.');
+        return;
+      }
+      A.kind='tts';A.paused=false;A.chunks=buildChunks();A.idx=0;A.playedMs=0;A.playT0=Date.now();
+      A.charPos=0;startTick();ttsNext();refreshListen();
+    };
+    if(canTTS&&(window.speechSynthesis.getVoices()||[]).length===0){
+      let done=false;const go=()=>{if(done)return;done=true;start()};
+      window.speechSynthesis.addEventListener('voiceschanged',go,{once:true});
+      setTimeout(go,700);
+    } else start();
+  }
+  function audioPaint(){
+    if(!A.el)return;
+    const d=A.dur||A.el.duration||0,t=A.el.currentTime||0;
+    paint(d?t/d:0,t,d);
+    if(d&&PB.chars)markWord(wordAt(Math.floor((t/d)*PB.chars)));
+  }
+  function playAudio(url,c,id){
+    const el=new Audio(url);
+    el.playbackRate=A.rate;
+    A.el=el;A.kind='audio';A.paused=false;A.dur=0;
+    el.addEventListener('loadedmetadata',()=>{A.dur=el.duration||0;audioPaint()});
+    el.addEventListener('timeupdate',audioPaint);
+    el.addEventListener('ended',()=>{finish()});
+    el.onerror=()=>{A.el=null;A.kind=null;A.probe[id]=null;playTTS(c)};
+    el.play().then(()=>{refreshListen();startTick();audioPaint()}).catch(()=>{A.el=null;A.kind=null;playTTS(c)});
+    refreshListen();
+  }
+  function listen(){
+    const id=(location.hash||'').slice(4),f=findCh(id);
+    if(!f)return;
+    if(A.kind==='tts'){
+      try{if(A.paused){window.speechSynthesis.resume();A.paused=false;A.playT0=Date.now();startTick()}
+          else{window.speechSynthesis.pause();A.paused=true;A.playedMs+=Date.now()-A.playT0;stopTick()}}catch(e){}
+      refreshListen();return;
+    }
+    if(A.kind==='audio'&&A.el){
+      if(A.el.paused){A.el.play();A.paused=false}else{A.el.pause();A.paused=true}
+      refreshListen();return;
+    }
+    if(A.fallback){showFallback('مفيش صوت عربي على الجهاز، والتسجيل لسه مش موجود. مفيش حاجة تتشغّل دلوقتي.');return}
+    probeAudio(id).then(u=>{u?playAudio(u,f.c,id):playTTS(f.c)});
+  }
+  function setRate(r){
+    A.rate=r;
+    if(A.kind==='audio'&&A.el)A.el.playbackRate=r;
+    if(A.kind==='tts'){
+      try{window.speechSynthesis.cancel()}catch(e){}
+      const keep=A.charPos;
+      let i=0;for(let k=0;k<A.chunks.length;k++){if(A.chunks[k].startChar<=keep)i=k}
+      A.idx=i;A.chunkT0=ttsElapsed();A.lastBoundary=0;ttsNext();
+    }
+    refreshListen();
+  }
+  function seekAt(ev){
+    const tr=document.getElementById('ptrack');if(!tr)return;
+    const r=tr.getBoundingClientRect();
+    const frac=Math.min(1,Math.max(0,(r.right-ev.clientX)/r.width));
+    if(A.kind==='audio'&&A.el&&A.dur){A.el.currentTime=frac*A.dur;audioPaint();return}
+    if(A.kind==='tts'){
+      const target=Math.floor(frac*PB.chars);
+      try{window.speechSynthesis.cancel()}catch(e){}
+      let i=0;for(let k=0;k<A.chunks.length;k++){if(A.chunks[k].startChar<=target)i=k}
+      A.idx=i;A.charPos=target;A.chunkT0=ttsElapsed();A.lastBoundary=0;A.kind='tts';ttsNext();startTick();
+    }
+  }
   function stopAll(){
+    stopTick();
     try{if(A.el){A.el.pause();A.el=null}}catch(e){}
     try{if(canTTS)window.speechSynthesis.cancel()}catch(e){}
-    A.kind=null;A.paused=false;A.chunks=[];A.idx=0;
+    A.kind=null;A.paused=false;A.chunks=[];A.idx=0;A.playedMs=0;A.charPos=0;A.dur=0;
+    clearMark();
+  }
+  function showFallback(msg){
+    const box=document.getElementById('listen');
+    if(!box||document.getElementById('lnote'))return;
+    const d=document.createElement('div');d.className='lnote';d.id='lnote';d.textContent=msg;
+    box.appendChild(d);
   }
   function initListen(id){
     A.fallback=false;
-    const sub=document.getElementById('lsub');
-    if(!sub)return;
     probeAudio(id).then(u=>{
       const s2=document.getElementById('lsub');
       if(!s2)return;
@@ -283,67 +461,6 @@ a{color:var(--green-2);text-decoration:none}
     b.classList.toggle('on',!!playing);
     if(t)t.textContent=A.kind?(playing?'بيشتغل':'متوقف'):'استمع للفصل';
     document.querySelectorAll('.speeds button').forEach(x=>x.classList.toggle('on',Math.abs(parseFloat(x.dataset.r)-A.rate)<0.01));
-  }
-  function showFallback(msg){
-    const box=document.getElementById('listen');
-    if(!box||document.getElementById('lnote'))return;
-    const d=document.createElement('div');d.className='lnote';d.id='lnote';d.textContent=msg;
-    box.appendChild(d);
-  }
-  function ttsNext(){
-    if(A.idx>=A.chunks.length){A.kind=null;A.paused=false;refreshListen();return}
-    const u=new SpeechSynthesisUtterance(A.chunks[A.idx]);
-    u.lang='ar-SA';u.rate=A.rate;
-    const v=arVoice();if(v)u.voice=v;
-    u.onend=()=>{if(A.kind!=='tts')return;A.idx++;ttsNext()};
-    u.onerror=()=>{A.kind=null;A.paused=false;refreshListen()};
-    window.speechSynthesis.speak(u);
-  }
-  function playTTS(c){
-    const start=()=>{
-      const v=arVoice();
-      if(!v){
-        A.fallback=true;
-        showFallback('جهازك مش فيه صوت عربي مثبّت، فالتشغيل الصوتي مش هيشتغل. نزّل صوت عربي من إعدادات الجهاز (اللغة والإدخال ← تحويل النص لكلام)، أو اسمع التسجيل لما يبقى جاهز.');
-        return;
-      }
-      A.kind='tts';A.paused=false;A.chunks=chapterChunks(c);A.idx=0;ttsNext();refreshListen();
-    };
-    if(canTTS&&(window.speechSynthesis.getVoices()||[]).length===0){
-      let done=false;
-      const go=()=>{if(done)return;done=true;start()};
-      window.speechSynthesis.addEventListener('voiceschanged',go,{once:true});
-      setTimeout(go,700);
-    } else start();
-  }
-  function playAudio(url,c,id){
-    const el=new Audio(url);
-    el.playbackRate=A.rate;
-    el.onended=()=>{A.kind=null;A.el=null;refreshListen()};
-    el.onerror=()=>{A.el=null;A.kind=null;A.probe[id]=null;playTTS(c)};
-    A.el=el;A.kind='audio';A.paused=false;
-    el.play().then(refreshListen).catch(()=>{A.el=null;A.kind=null;playTTS(c)});
-    refreshListen();
-  }
-  function listen(){
-    const id=(location.hash||'').slice(4),f=findCh(id);
-    if(!f)return;
-    if(A.kind==='tts'){
-      try{ if(A.paused){window.speechSynthesis.resume();A.paused=false} else {window.speechSynthesis.pause();A.paused=true} }catch(e){}
-      refreshListen();return;
-    }
-    if(A.kind==='audio'&&A.el){
-      if(A.el.paused){A.el.play();A.paused=false}else{A.el.pause();A.paused=true}
-      refreshListen();return;
-    }
-    if(A.fallback){showFallback('مفيش صوت عربي على الجهاز، والتسجيل لسه مش موجود. مفيش حاجة تتشغّل دلوقتي.');return}
-    probeAudio(id).then(u=>{ u?playAudio(u,f.c,id):playTTS(f.c) });
-  }
-  function setRate(r){
-    A.rate=r;
-    if(A.kind==='audio'&&A.el)A.el.playbackRate=r;
-    if(A.kind==='tts'){const wasPaused=A.paused;try{window.speechSynthesis.cancel()}catch(e){}A.kind='tts';ttsNext();if(wasPaused){setTimeout(()=>{try{window.speechSynthesis.pause();A.paused=true}catch(e){}},250)}}
-    refreshListen();
   }
 
   // ---- views ----
@@ -420,7 +537,7 @@ a{color:var(--green-2);text-decoration:none}
       if(typeof b==='string') return `<p>${b}</p>`;
       if(b.h) return `<h3>${b.h}</h3>`;
       if(b.v) return verse(b.v);
-      if(b.note) return `<div class="note"><b>وقفة</b>${b.note}</div>`;
+      if(b.note) return `<div class="note"><b>وقفة</b><span class="note-body">${b.note}</span></div>`;
       if(b.src) return `<div class="src"><b>المراجع:</b> ${b.src}</div>`;
       return '';
     }).join('');
@@ -442,6 +559,12 @@ a{color:var(--green-2);text-decoration:none}
             <button data-r="1.25" onclick="APP.setRate(1.25)">١٫٢٥×</button>
             <button data-r="1.5" onclick="APP.setRate(1.5)">١٫٥×</button>
           </div>
+        </div>
+        <div class="pbar" id="pbar">
+          <div class="ptrack" id="ptrack" onclick="APP.seekAt(event)">
+            <div class="pfill" id="pfill"></div><div class="pknob" id="pknob"></div>
+          </div>
+          <div class="ptime"><span id="tNow">٠:٠٠</span><span class="psep">/</span><span id="tTot">—</span><span id="tLeft" class="pleft"></span></div>
         </div>
         ${body}
       </article>
@@ -490,7 +613,7 @@ a{color:var(--green-2);text-decoration:none}
     const h=location.hash||'#/';
     stopAll();
     if(h.startsWith('#/p/')) app.innerHTML=story(h.slice(4));
-    else if(h.startsWith('#/r/')){app.innerHTML=reader(h.slice(4)); initListen(h.slice(4)); restoreScroll()}
+    else if(h.startsWith('#/r/')){app.innerHTML=reader(h.slice(4)); prepareHighlight(); initListen(h.slice(4)); restoreScroll()}
     else app.innerHTML=home();
     window.scrollTo(0,0);
   }
@@ -512,8 +635,8 @@ a{color:var(--green-2);text-decoration:none}
   window.addEventListener('hashchange',render);
   window.addEventListener('scroll',onScroll,{passive:true});
   apply(); render();
-  window.APP={open,toggle,settings,closeSettings,setFs,setTheme,listen,setRate};
-  if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}))}
+  window.APP={open,toggle,settings,closeSettings,setFs,setTheme,listen,setRate,seekAt};
+  if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).catch(()=>{}))}
 })();
 </script>
 </body>
