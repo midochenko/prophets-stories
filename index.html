@@ -273,11 +273,15 @@ html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 
       const ws=raw.split(/\s+/);
       b.textContent='';
       ws.forEach((w,k)=>{
-        const sp=document.createElement('span');sp.className='w';sp.textContent=w;
-        b.appendChild(sp);
+        if(/[\u0621-\u064A]/.test(w)){
+          const sp=document.createElement('span');sp.className='w';sp.textContent=w;
+          b.appendChild(sp);
+          PB.words.push(w);PB.starts.push(text.length);PB.spans.push(sp);
+          text+=w+' ';
+        }else{
+          b.appendChild(document.createTextNode(w));
+        }
         if(k<ws.length-1)b.appendChild(document.createTextNode(' '));
-        PB.words.push(w);PB.starts.push(text.length);PB.spans.push(sp);
-        text+=w+' ';
       });
       PB.blocks.push({from:firstWord,to:PB.words.length-1});
     });
@@ -306,9 +310,15 @@ html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 
     return r;
   }
   function wordAtTime(t){
+    const T=A.timing;
+    if(T&&T.w&&T.w.length===PB.words.length){
+      let lo=0,hi=T.w.length-1,r=0;
+      while(lo<=hi){const m=(lo+hi)>>1;if(T.w[m]<=t){r=m;lo=m+1}else hi=m-1}
+      return r;
+    }
     const bi=blockAtTime(t);
     if(bi<0)return wordAt(A.dur?Math.floor((t/A.dur)*PB.chars):0);
-    const blk=PB.blocks[bi],T=A.timing,s=T.b[bi],e=T.b[bi+1];
+    const blk=PB.blocks[bi],TT=A.timing,s=TT.b[bi],e=TT.b[bi+1];
     const frac=Math.max(0,Math.min(1,(t-s)/Math.max(0.2,e-s)));
     let total=0;
     for(let i=blk.from;i<=blk.to;i++)total+=PB.words[i].length+1;
