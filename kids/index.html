@@ -230,10 +230,19 @@ function setBtn(){
 function loadStory(id){
   return new Promise(res=>{
     if(window.AUDIO&&window.AUDIO[id])return res();
-    const s=document.createElement('script');
-    s.src='story/'+id+'.js';
-    s.onload=()=>res();s.onerror=()=>res();
-    document.head.appendChild(s);
+    window.AUDIO_READY=window.AUDIO_READY||{};
+    let n=0;
+    const next=()=>{
+      if(window.AUDIO_READY[id])return res();
+      if(n>12)return res();
+      n++;
+      const s=document.createElement('script');
+      s.src='story/'+id+'_'+n+'.js';
+      s.onload=()=>{if(window.AUDIO_READY[id])res();else next()};
+      s.onerror=()=>res();
+      document.head.appendChild(s);
+    };
+    next();
   });
 }
 function ensureAudio(id){
