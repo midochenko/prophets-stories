@@ -375,13 +375,21 @@ html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 
   }
   function playAudio(url,c,id){
     const el=new Audio(url);
+    el.preload='metadata';
     el.playbackRate=A.rate;
-    A.el=el;A.kind='audio';A.paused=false;A.dur=0;
+    A.el=el;A.kind='audio';A.paused=false;A.dur=0;A.lastMove=0;
+    const fallback=()=>{A.el=null;A.kind=null;A.probe[id]=null;playTTS(c)};
     el.addEventListener('loadedmetadata',()=>{A.dur=el.duration||0;audioPaint()});
-    el.addEventListener('timeupdate',audioPaint);
+    el.addEventListener('durationchange',()=>{A.dur=el.duration||0;audioPaint()});
+    el.addEventListener('timeupdate',()=>{A.lastMove=Date.now();audioPaint()});
+    el.addEventListener('playing',()=>{A.lastMove=Date.now()});
     el.addEventListener('ended',()=>{finish()});
-    el.onerror=()=>{A.el=null;A.kind=null;A.probe[id]=null;playTTS(c)};
-    el.play().then(()=>{refreshListen();startTick();audioPaint()}).catch(()=>{A.el=null;A.kind=null;playTTS(c)});
+    el.onerror=fallback;
+    el.play().then(()=>{refreshListen();startTick();audioPaint()}).catch(fallback);
+    // if the recording cannot actually play (blocked, missing codec, stalled network) fall back to the device voice
+    setTimeout(()=>{
+      if(A.el===el&&A.kind==='audio'&&!A.lastMove&&!A.dur){fallback()}
+    },6000);
     refreshListen();
   }
   function listen(){
