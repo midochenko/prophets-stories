@@ -175,6 +175,19 @@ a{color:var(--green-2);text-decoration:none}
 .w{border-radius:5px;transition:background-color .12s linear}
 .w.cur{background:var(--gold-soft);box-shadow:0 0 0 2px var(--gold-soft);color:var(--ink)}
 html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 0 2px rgba(224,189,109,.26);color:#fff}
+
+/* skip buttons */
+.skips{display:flex;gap:6px;flex-wrap:wrap}
+.skips button{font-family:"Noto Kufi Arabic",system-ui;font-size:13px;padding:7px 10px;border-radius:11px;
+  border:1px solid var(--line);background:var(--bg);color:var(--ink);min-width:44px;min-height:38px}
+.skips button:active{background:var(--gold-soft)}
+@media(max-width:430px){
+  .listen{gap:8px;padding:9px 10px}
+  .linfo b{font-size:13.5px}
+  .lbtn{width:44px;height:44px}
+  .speeds button{font-size:11px;padding:5px 6px}
+  .skips button{font-size:12px;padding:6px 8px;min-width:40px}
+}
 </style>
 </head>
 <body>
@@ -236,7 +249,7 @@ html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 
   const AUDIO_EXT=['mp3','m4a'];
   const A={el:null,kind:null,rate:1,chunks:[],idx:0,paused:false,probe:{},fallback:false,
            playedMs:0,playT0:0,chunkT0:0,cps:13,charPos:0,lastBoundary:0,tick:null,dur:0};
-  const PB={words:[],starts:[],spans:[],chars:0,cur:-1};
+  const PB={words:[],starts:[],spans:[],chars:0,cur:-1,blocks:[]};
   const canTTS=('speechSynthesis' in window)&&('SpeechSynthesisUtterance' in window);
   const p2=n=>String(n).padStart(2,'0').replace(/\d/g,d=>AR[+d]);
   const mmss=s=>{s=Math.max(0,Math.round(s||0));return toAr(Math.floor(s/60))+':'+p2(s%60)};
@@ -251,10 +264,11 @@ html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 
     return tryExt(0).then(u=>{A.probe[id]=u;return u});
   }
   function prepareHighlight(){
-    PB.words=[];PB.starts=[];PB.spans=[];PB.chars=0;PB.cur=-1;
+    PB.words=[];PB.starts=[];PB.spans=[];PB.chars=0;PB.cur=-1;PB.blocks=[];
     const blocks=document.querySelectorAll('#reader p, #reader h3, #reader .note-body');
     let text='';
     blocks.forEach(b=>{
+      const firstWord=PB.words.length;
       const raw=(b.textContent||'').trim();if(!raw)return;
       const ws=raw.split(/\s+/);
       b.textContent='';
@@ -265,6 +279,7 @@ html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 
         PB.words.push(w);PB.starts.push(text.length);PB.spans.push(sp);
         text+=w+' ';
       });
+      PB.blocks.push({from:firstWord,to:PB.words.length-1});
     });
     PB.chars=text.length;
   }
@@ -282,6 +297,35 @@ html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 
     let lo=0,hi=PB.starts.length-1,r=0;
     while(lo<=hi){const m=(lo+hi)>>1;if(PB.starts[m]<=pos){r=m;lo=m+1}else hi=m-1}
     return r;
+  }
+  function blockAtTime(t){
+    const T=A.timing;
+    if(!T||!T.b||T.b.length<2||PB.blocks.length!==T.b.length-1)return -1;
+    let lo=0,hi=T.b.length-2,r=0;
+    while(lo<=hi){const m=(lo+hi)>>1;if(T.b[m]<=t){r=m;lo=m+1}else hi=m-1}
+    return r;
+  }
+  function wordAtTime(t){
+    const bi=blockAtTime(t);
+    if(bi<0)return wordAt(A.dur?Math.floor((t/A.dur)*PB.chars):0);
+    const blk=PB.blocks[bi],T=A.timing,s=T.b[bi],e=T.b[bi+1];
+    const frac=Math.max(0,Math.min(1,(t-s)/Math.max(0.2,e-s)));
+    let total=0;
+    for(let i=blk.from;i<=blk.to;i++)total+=PB.words[i].length+1;
+    let acc=0;
+    for(let i=blk.from;i<=blk.to;i++){acc+=PB.words[i].length+1;if(total&&acc/total>=frac)return i}
+    return blk.to;
+  }
+  function jumpToChar(target){
+    target=Math.max(0,Math.min(Math.max(0,PB.chars-1),Math.round(target)));
+    let i=0;for(let k=0;k<A.chunks.length;k++){if(A.chunks[k].startChar<=target)i=k}
+    A.idx=i;A.charPos=target;A.chunkT0=ttsElapsed();A.lastBoundary=0;A.kind='tts';ttsNext();startTick();
+  }
+  function skip(d){
+    if(A.kind==='audio'&&A.el&&A.dur){
+      A.el.currentTime=Math.max(0,Math.min(A.dur-0.2,A.el.currentTime+d));audioPaint();return;
+    }
+    if(A.kind==='tts'){jumpToChar(A.charPos+d*A.cps*A.rate)}
   }
   function markWord(i){
     if(i<0||i>=PB.spans.length||i===PB.cur)return;
@@ -371,7 +415,7 @@ html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 
     if(!A.el)return;
     const d=A.dur||A.el.duration||0,t=A.el.currentTime||0;
     paint(d?t/d:0,t,d);
-    if(d&&PB.chars)markWord(wordAt(Math.floor((t/d)*PB.chars)));
+    if(d&&PB.chars)markWord(wordAtTime(t));
   }
   function playAudio(url,c,id){
     const el=new Audio(url);
@@ -424,10 +468,8 @@ html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 
     const frac=Math.min(1,Math.max(0,(r.right-ev.clientX)/r.width));
     if(A.kind==='audio'&&A.el&&A.dur){A.el.currentTime=frac*A.dur;audioPaint();return}
     if(A.kind==='tts'){
-      const target=Math.floor(frac*PB.chars);
       try{window.speechSynthesis.cancel()}catch(e){}
-      let i=0;for(let k=0;k<A.chunks.length;k++){if(A.chunks[k].startChar<=target)i=k}
-      A.idx=i;A.charPos=target;A.chunkT0=ttsElapsed();A.lastBoundary=0;A.kind='tts';ttsNext();startTick();
+      jumpToChar(frac*PB.chars);
     }
   }
   function stopAll(){
@@ -443,8 +485,18 @@ html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 
     const d=document.createElement('div');d.className='lnote';d.id='lnote';d.textContent=msg;
     box.appendChild(d);
   }
+  let TIMINGS=null,TIMINGS_P=null;
+  function loadTimings(){
+    if(TIMINGS)return Promise.resolve(TIMINGS);
+    if(!TIMINGS_P){
+      TIMINGS_P=fetch(AUDIO_DIR+'timings.json').then(r=>r.ok?r.json():null)
+        .then(j=>{TIMINGS=j||{};return TIMINGS}).catch(()=>{TIMINGS={};return TIMINGS});
+    }
+    return TIMINGS_P;
+  }
   function initListen(id){
-    A.fallback=false;
+    A.fallback=false;A.timing=null;
+    loadTimings().then(all=>{const j=all&&all[id];if(j&&j.b&&j.b.length>1)A.timing=j});
     probeAudio(id).then(u=>{
       const s2=document.getElementById('lsub');
       if(!s2)return;
@@ -561,6 +613,12 @@ html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 
         <div class="listen" id="listen">
           <button class="lbtn" id="lbtn" onclick="APP.listen()" aria-label="استمع للفصل">▶</button>
           <div class="linfo"><b id="ltitle">استمع للفصل</b><small id="lsub">بيتحمّل…</small></div>
+          <div class="skips">
+            <button onclick="APP.skip(-10)" aria-label="تأخير ١٠ ثوان">−١٠</button>
+            <button onclick="APP.skip(-5)" aria-label="تأخير ٥ ثوان">−٥</button>
+            <button onclick="APP.skip(5)" aria-label="تقديم ٥ ثوان">+٥</button>
+            <button onclick="APP.skip(10)" aria-label="تقديم ١٠ ثوان">+١٠</button>
+          </div>
           <div class="speeds">
             <button data-r="0.75" onclick="APP.setRate(0.75)">٠٫٧٥×</button>
             <button data-r="1" onclick="APP.setRate(1)">١×</button>
@@ -643,7 +701,7 @@ html[data-theme="night"] .w.cur{background:rgba(224,189,109,.26);box-shadow:0 0 
   window.addEventListener('hashchange',render);
   window.addEventListener('scroll',onScroll,{passive:true});
   apply(); render();
-  window.APP={open,toggle,settings,closeSettings,setFs,setTheme,listen,setRate,seekAt};
+  window.APP={open,toggle,settings,closeSettings,setFs,setTheme,listen,setRate,seekAt,skip,wordAtTime,timing:()=>A.timing,blocks:()=>PB.blocks};
   if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).catch(()=>{}))}
 })();
 </script>
