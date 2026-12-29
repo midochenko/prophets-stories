@@ -229,7 +229,8 @@ function setBtn(){
 }
 function loadStory(id){
   return new Promise(res=>{
-    if(window.AUDIO&&window.AUDIO[id])return res();
+    window.AUDIO_READY=window.AUDIO_READY||{};
+    if(window.AUDIO_READY[id])return res();
     window.AUDIO_READY=window.AUDIO_READY||{};
     let n=0;
     const next=()=>{
@@ -259,7 +260,8 @@ function ensureAudio(id){
 }
 async function toggle(){
   const id=location.hash.slice(4);const st=byId(id);if(!st)return;
-  if(!(window.AUDIO&&window.AUDIO[id])){
+  window.AUDIO_READY=window.AUDIO_READY||{};
+  if(!window.AUDIO_READY[id]){
     const n=document.getElementById('anote');if(n)n.textContent='بيتحمّل الحكاية…';
     await loadStory(id);
   }
@@ -274,7 +276,8 @@ async function toggle(){
 }
 function skip(d){
   const id=location.hash.slice(4);if(!id)return;
-  if(!(window.AUDIO&&window.AUDIO[id])&&!A.el)return;
+  window.AUDIO_READY=window.AUDIO_READY||{};
+  if(!window.AUDIO_READY[id]&&!A.el)return;
   const el=ensureAudio(id);const d0=el.duration||durOf(byId(id));
   try{el.currentTime=Math.max(0,Math.min((d0||0)-0.3,(el.currentTime||0)+d))}catch(e){}
   paint();
