@@ -3,8 +3,8 @@
  "short_name": "حكايات",
  "lang": "ar",
  "dir": "rtl",
- "start_url": "./",
- "scope": "./",
+ "start_url": "/prophets-stories/kids/",
+ "scope": "/prophets-stories/kids/",
  "display": "standalone",
  "orientation": "portrait",
  "background_color": "#fff8ee",
@@ -16,5 +16,6 @@
    "type": "image/svg+xml",
    "purpose": "any"
   }
- ]
+ ],
+ "id": "/prophets-stories/kids/"
 }
